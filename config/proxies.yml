@@ -1,0 +1,1 @@
+# External API declaration. This app only calls the Cribl API, so no external domains are declared.

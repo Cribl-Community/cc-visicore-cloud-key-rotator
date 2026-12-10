@@ -1,0 +1,54 @@
+# Product API access declaration. The app runs in Strict mode (policiesOnly), so every Cribl API
+# path it calls is listed here. Admins see this list at install time.
+#
+# Paths use `*` wildcards, not `:gid`-style placeholders: tested against a live workspace, a
+# placeholder path was answered with 403 while the same path written with `*` was allowed.
+
+policies:
+  # List Stream Worker Groups. The collection path alone returns an empty list; the child path
+  # is what makes each group visible.
+  - object: '/products/stream/groups'
+    actions: ['GET']
+  - object: '/products/stream/groups/*'
+    actions: ['GET']
+
+  # Read each Worker Group's Destinations to find the S3 ones. As with groups, the collection
+  # path alone returns an empty list; the child path below is what makes each Destination visible.
+  - object: '/m/*/system/outputs'
+    actions: ['GET']
+
+  # Re-read one Destination right before writing it, then write the new access key and secret key.
+  - object: '/m/*/system/outputs/*'
+    actions: ['GET', 'PATCH']
+
+  # The same two paths for Sources: read each Worker Group's Sources to find the S3 ones, then
+  # re-read one right before writing it and write the new access key and secret key.
+  - object: '/m/*/system/inputs'
+    actions: ['GET']
+  - object: '/m/*/system/inputs/*'
+    actions: ['GET', 'PATCH']
+
+  # Sources and Destinations that use Secret authentication: read the stored secret one points to
+  # (its access key, never its secret key) and what else uses it, then write the new key pair to it.
+  # Only secrets that an S3 Source or Destination points to are read; the list of all secrets is not
+  # requested.
+  - object: '/m/*/system/secrets/*'
+    actions: ['GET', 'PATCH']
+  - object: '/m/*/system/secrets/*/refs'
+    actions: ['GET']
+
+  # Commit & deploy (optional, user-confirmed step after an update).
+  - object: '/m/*/version/status'
+    actions: ['GET']
+  # Shown before a commit & deploy: what each uncommitted file's commit would contain, and which
+  # commits are already waiting to be deployed.
+  - object: '/m/*/version/diff'
+    actions: ['GET']
+  - object: '/m/*/version'
+    actions: ['GET']
+  - object: '/m/*/version/commit'
+    actions: ['POST']
+  - object: '/master/groups/*/configVersion'
+    actions: ['GET']
+  - object: '/master/groups/*/deploy'
+    actions: ['PATCH']

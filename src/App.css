@@ -1,0 +1,160 @@
+:root {
+  /* Browser-painted surfaces (scrollbars, native controls) follow the Cribl shell's theme. */
+  color-scheme: light dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background-color: token('color.background.application');
+  color: token('color.foreground.default');
+}
+
+/* Page shell: the header stays put, the content below it scrolls. */
+.page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Capra 12-column grid: fluid columns, 16px gutters, 16px inline padding. */
+.page-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-content: start;
+  gap: token('spacing.lg');
+  padding: token('spacing.lg');
+}
+
+.span-12 {
+  grid-column: span 12;
+}
+
+/* Forms and confirmations read better narrower than the full page. */
+.span-8 {
+  grid-column: span 8;
+}
+
+.span-6 {
+  grid-column: span 6;
+}
+
+/* A step's title with its one line of instructions. */
+.step-heading {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.sm');
+}
+
+.step-heading h2,
+.step-heading p {
+  margin: 0;
+}
+
+/* Button bar of the rotate flow: stays in view below the scrolling content. */
+.page-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: token('spacing.lg');
+  padding: token('spacing.md') token('spacing.lg');
+  border-top: token('border.default');
+}
+
+.table-module {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.md');
+}
+
+/* A narrow window scrolls the table sideways instead of the whole page. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+.one-line {
+  white-space: nowrap;
+}
+
+/* The filter input with its filter pills directly after it. */
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: token('spacing.sm');
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: token('spacing.md');
+}
+
+.modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.lg');
+}
+
+/* What a confirmation is about to change, listed in full. */
+.target-list {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.md');
+  max-height: 180px;
+  overflow: auto;
+  padding: token('spacing.md') token('spacing.lg');
+  border: token('border.default');
+  border-radius: token('radius.md');
+  background-color: token('color.background.neutral.subtle');
+}
+
+/* A labelled block inside a Worker Group's deploy review: a heading with what belongs to it. */
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.sm');
+}
+
+/* A changed file with its size and the button that shows its diff. */
+.file-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: token('spacing.md');
+}
+
+/* Uncommitted changes to one file, one row per line. */
+.diff {
+  max-height: 320px;
+  overflow: auto;
+  padding: token('spacing.sm') 0;
+  border: token('border.default');
+  border-radius: token('radius.md');
+  background-color: token('color.background.neutral.subtle');
+}
+
+.diff-line {
+  padding: 0 token('spacing.md');
+  white-space: pre;
+}
+
+.diff-insert {
+  background-color: token('color.background.success.subtle');
+}
+
+.diff-delete {
+  background-color: token('color.background.danger.subtle');
+}
+
+.target-group {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.xs');
+}
