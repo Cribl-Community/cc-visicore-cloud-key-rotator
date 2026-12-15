@@ -32,10 +32,71 @@ import {
   type UpdateResult,
   type UpdateTarget,
 } from '../lib/destinations';
+import { CREDENTIALS, readConnectionString, readEntry, type CredentialKind, type NewCredential } from '../lib/credentials';
 import { enteredKey } from '../lib/keyValue';
 import { listOf, plural } from '../lib/text';
 
-const STEPS = ['Choose where', 'Enter the new key', 'Review and update', 'Deploy'] as const;
+const stepsFor = (kind: CredentialKind) => [
+  'Choose where',
+  `Enter the new ${CREDENTIALS[kind].noun}`,
+  'Review and update',
+  'Deploy',
+];
+
+/** The field for the secret part of each kind of key. */
+const SECRET_FIELDS: Record<CredentialKind, { label: string; helperText: string }> = {
+  aws: { label: 'New secret key', helperText: 'No quotes needed. Sent only to Cribl; this app does not keep it.' },
+  eventhub: {
+    label: 'New connection string',
+    helperText:
+      "Copy the whole string from the policy's page in Azure. Sent only to Cribl; this app does not keep it.",
+  },
+  storage: {
+    label: 'New connection string',
+    helperText:
+      "Copy the whole string from the storage account's Access keys page in Azure. Sent only to Cribl; this app does not keep it.",
+  },
+  client: {
+    label: 'New client secret',
+    helperText: "Enter the secret's Value, not its Secret ID. Sent only to Cribl; this app does not keep it.",
+  },
+};
+
+/** Names the key being replaced, at the start of a sentence. */
+function subjectOf({ credential, identity, secretIds }: KeyGroup): string {
+  if (credential === 'aws') return identity.name ? `Access key ${identity.name}` : 'This key';
+  if (credential === 'client') {
+    return identity.name ? `The client secret of application ${identity.name}` : 'This client secret';
+  }
+  if (identity.known) return `The connection string for ${identity.name}`;
+  return secretIds.length > 0 ? `The connection string in secret ${secretIds[0]}` : 'This connection string';
+}
+
+/** What a new connection string would change besides the key, each as a sentence. */
+function connectionWarnings(keyGroup: KeyGroup, text: string, targets: UpdateTarget[]): string[] {
+  const { credential, identity } = keyGroup;
+  if (credential !== 'eventhub' && credential !== 'storage') return [];
+  const next = readConnectionString(credential, text);
+  if (!next) return [];
+  const warnings: string[] = [];
+  if (identity.scope && next.identity.scope !== identity.scope) {
+    warnings.push(
+      credential === 'eventhub'
+        ? `The new connection string is for the namespace ${next.identity.scope}, not ${identity.scope}. The brokers of a Source or Destination are not changed here, so it would stop connecting.`
+        : `The new connection string is for the storage account ${next.identity.scope}, not ${identity.scope}.`,
+    );
+  }
+  if (next.hub) {
+    const others = targets.flatMap((target) => target.rows).filter((row) => row.location !== next.hub);
+    if (others.length > 0) {
+      const names = [...new Set(others.map((row) => row.itemId))];
+      warnings.push(
+        `The new connection string only works for the event hub ${next.hub}. ${listOf(names)} ${names.length === 1 ? 'uses' : 'use'} another one.`,
+      );
+    }
+  }
+  return warnings;
+}
 
 /** One thing that can get the new key, as a row of the "Choose where" table. */
 type ScopeItem = { id: string; name: string; kind: string; groupId: string; details: string };
@@ -62,7 +123,7 @@ function secretUsers(target: UpdateTarget): string {
   return target.usersComplete ? users : `${users}. Collectors that use it could not be listed`;
 }
 
-/** Sources first, then Destinations, then secrets: the order every list of targets uses. */
+/** Sources, Collectors, Destinations, then secrets: the order every list of targets uses. */
 const KIND_ORDER: UpdateTarget['kind'][] = [...KINDS, 'secret'];
 
 function kindLabel(kind: UpdateTarget['kind']): string {
@@ -76,7 +137,9 @@ function toScopeItem(target: UpdateTarget): ScopeItem {
       name: target.name,
       kind: kindLabel(target.kind),
       groupId: target.groupId,
-      details: `Used by ${secretUsers(target)}`,
+      details: target.isCertain
+        ? `Used by ${secretUsers(target)}`
+        : `Not confirmed to hold this key. Used by ${secretUsers(target)}`,
     };
   }
   const [row] = target.rows;
@@ -85,8 +148,35 @@ function toScopeItem(target: UpdateTarget): ScopeItem {
     name: target.name,
     kind: kindLabel(target.kind),
     groupId: target.groupId,
-    details: [row.type, row.location, row.region].filter(Boolean).join(' · '),
+    details: [target.isCertain ? '' : 'Not confirmed to hold this key', row.type, row.location, row.region, row.keyNote]
+      .filter(Boolean)
+      .join(' · '),
   };
+}
+
+const HIDDEN = 'Entered, hidden';
+
+/** What is replaced by what, as label and value. Never a secret value. */
+function reviewLines({ credential: kind, identity, secretIds }: KeyGroup, next: NewCredential | undefined): [string, string][] {
+  if (next?.kind === 'aws') {
+    return [
+      ['Current access key', identity.name || 'Not set'],
+      ['New access key', next.accessKey],
+      ['New secret key', HIDDEN],
+    ];
+  }
+  if (next?.kind === 'eventhub' || next?.kind === 'storage') {
+    const current = identity.known ? identity.name : [identity.name, ...secretIds].join(' · ');
+    return [
+      ['Current connection string is for', current],
+      ['New connection string is for', readConnectionString(next.kind, next.connectionString)?.identity.name ?? ''],
+      [next.kind === 'eventhub' ? 'New shared access key' : 'New account key or signature', HIDDEN],
+    ];
+  }
+  return [
+    ['Application (client) ID', identity.name || 'Not set'],
+    [`New ${CREDENTIALS[kind].noun}`, HIDDEN],
+  ];
 }
 
 /** What will be written, grouped by Worker Group. Shown in full before anything is changed. */
@@ -121,13 +211,18 @@ function TargetList({ targets }: { targets: UpdateTarget[] }) {
   );
 }
 
+/** A page above the flow in the breadcrumbs. */
+export type Crumb = { label: string; onPress: () => void };
+
 type LayoutProps = {
-  /** Index into STEPS of the step on screen. */
+  /** The title of every step. */
+  steps: string[];
+  /** Index into `steps` of the step on screen. */
   step: number;
   /** True once the last step has finished, so every step shows as complete. */
   finished?: boolean;
   intro: string;
-  onExit: () => void;
+  trail: Crumb[];
   children: React.ReactNode;
   /** Buttons on the leading edge: going back. */
   footerStart?: React.ReactNode;
@@ -136,13 +231,17 @@ type LayoutProps = {
 };
 
 /** Page shell shared by every step: header, stepper, the step's heading, and the button bar. */
-function FlowLayout({ step, finished, intro, onExit, children, footerStart, footerEnd }: LayoutProps) {
+function FlowLayout({ steps, step, finished, intro, trail, children, footerStart, footerEnd }: LayoutProps) {
   return (
     <main className="page">
       <PageHeader
         breadcrumbs={
           <Breadcrumbs>
-            <Breadcrumb onPress={onExit}>Access keys</Breadcrumb>
+            {trail.map(({ label, onPress }) => (
+              <Breadcrumb key={label} onPress={onPress}>
+                {label}
+              </Breadcrumb>
+            ))}
             <Breadcrumb>Rotate key</Breadcrumb>
           </Breadcrumbs>
         }
@@ -150,7 +249,7 @@ function FlowLayout({ step, finished, intro, onExit, children, footerStart, foot
       <div className="page-content">
         <div className="span-12">
           <Stepper aria-label="Rotate key">
-            {STEPS.map((title, index) => (
+            {steps.map((title, index) => (
               <Step
                 key={title}
                 title={title}
@@ -161,7 +260,7 @@ function FlowLayout({ step, finished, intro, onExit, children, footerStart, foot
         </div>
         <div className="span-12 step-heading">
           <Text as="h2" variant="heading-sm">
-            {STEPS[step]}
+            {steps[step]}
           </Text>
           <Text as="p" color="subtle">
             {intro}
@@ -180,6 +279,8 @@ function FlowLayout({ step, finished, intro, onExit, children, footerStart, foot
 }
 
 type DeployStepProps = {
+  steps: string[];
+  trail: Crumb[];
   /** The Worker Groups whose keys were just saved, each with the files the keys were saved to. */
   savedFiles: SavedFiles;
   onSettled: (results: DeployResult[]) => void;
@@ -187,7 +288,7 @@ type DeployStepProps = {
 };
 
 /** Last step: commit and deploy the Worker Groups whose keys were just saved. */
-function DeployStep({ savedFiles, onSettled, onExit }: DeployStepProps) {
+function DeployStep({ steps, trail, savedFiles, onSettled, onExit }: DeployStepProps) {
   const run = useDeploy(savedFiles, onSettled);
   const phase = run.phase.name;
   const allDeployed = run.phase.name === 'done' && run.phase.results.every((r) => r.outcome === 'deployed');
@@ -200,15 +301,16 @@ function DeployStep({ savedFiles, onSettled, onExit }: DeployStepProps) {
         : allDeployed
           ? 'The rotation is complete. The old key can be retired once the workers have loaded the new configuration.'
           : hasFailures
-            ? 'Some Worker Groups failed. Retry them here, or deploy them later from the list of access keys.'
-            : 'Some Worker Groups are not deployed yet. Deploy them later from the list of access keys, or from Cribl.';
+            ? 'Some Worker Groups failed. Retry them here, or deploy them later from the Keys page.'
+            : 'Some Worker Groups are not deployed yet. Deploy them later from the Keys page, or from Cribl.';
 
   return (
     <FlowLayout
+      steps={steps}
       step={3}
       finished={allDeployed}
       intro={intro}
-      onExit={onExit}
+      trail={trail}
       footerEnd={
         phase === 'confirm' ? (
           <>
@@ -244,7 +346,7 @@ type UpdatePhase =
   | { name: 'done'; results: UpdateResult[] };
 
 type Props = {
-  /** The access key being replaced and everything that uses it. Read once, when the flow opens. */
+  /** The key being replaced and everything that uses it. Read once, when the flow opens. */
   keyGroup: KeyGroup;
   secrets: SecretInfo[];
   /** Called after each update run, while the results are still on screen. */
@@ -252,15 +354,17 @@ type Props = {
   onDeploySettled: (results: DeployResult[]) => void;
   /** Per Worker Group, the files this session saved new keys to and has not seen committed. */
   savedFiles: SavedFiles;
-  /** Leave the flow and go back to the list of access keys. */
+  /** The pages the flow was opened from, outermost first. */
+  trail: Crumb[];
+  /** Leave the flow and go back to the list of keys it was opened from. */
   onExit: () => void;
 };
 
-/** Guided replacement of one access key: choose where, enter the new key, review and update, deploy. */
-export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, savedFiles, onExit }: Props) {
-  const [targets] = useState(() => planUpdate(keyGroup.rows, secrets));
+/** Guided replacement of one key: choose where, enter the new key, review and update, deploy. */
+export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, savedFiles, trail, onExit }: Props) {
+  const [targets] = useState(() => planUpdate(keyGroup, secrets));
   const [step, setStep] = useState(0);
-  const [selected, setSelected] = useState(() => new Set(targets.map((target) => target.key)));
+  const [selected, setSelected] = useState(() => new Set(targets.filter((target) => target.isCertain).map((target) => target.key)));
   const [accessKey, setAccessKey] = useState('');
   const [secretKey, setSecretKey] = useState('');
   const [showErrors, setShowErrors] = useState(false);
@@ -282,26 +386,30 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
   );
   const chosen = useMemo(() => targets.filter((target) => selected.has(target.key)), [targets, selected]);
   const what = describeTargets(chosen);
+  // Naming more than two kinds does not fit on the button; the page lists them in full.
+  const kindCount = new Set(chosen.map((target) => target.kind)).size;
   const hasSecrets = chosen.some((target) => target.kind === 'secret');
-  const oldKey = keyGroup.accessKey || 'the current key';
+  const kind = keyGroup.credential;
+  const { noun } = CREDENTIALS[kind];
+  const steps = useMemo(() => stepsFor(kind), [kind]);
+  const subject = subjectOf(keyGroup);
+  const possible = targets.filter((target) => !target.isCertain).length;
+  const differentKeys = keyGroup.rows.some((row) => row.keyNote !== '');
 
   // What is saved is the key itself. Quotes typed around it are dropped here, and added back where
   // Cribl needs them when the key is written.
-  const newAccessKey = enteredKey(accessKey);
-  const newSecretKey = enteredKey(secretKey);
-  const accessKeyMissing = newAccessKey === '';
-  const secretKeyMissing = newSecretKey === '';
+  const entry = readEntry(kind, accessKey, secretKey);
+  const { credential } = entry;
 
   const onSelectionChange = (keys: ScopeSelection) => {
     setSelected(keys === 'all' ? new Set(targets.map((target) => target.key)) : new Set([...keys].map(String)));
   };
 
   const runUpdate = async (toUpdate: UpdateTarget[], earlier: UpdateResult[]) => {
+    if (!credential) return;
     setUpdate({ name: 'running', done: 0, total: toUpdate.length });
-    const results = await updateCredentials(
-      toUpdate,
-      { accessKey: newAccessKey, secretKey: newSecretKey },
-      (done) => setUpdate({ name: 'running', done, total: toUpdate.length }),
+    const results = await updateCredentials(toUpdate, credential, (done) =>
+      setUpdate({ name: 'running', done, total: toUpdate.length }),
     );
     // A retry replaces the earlier result of each target it ran again.
     const rerun = new Set(results.map((result) => result.target.key));
@@ -318,9 +426,10 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
   if (step === 0) {
     return (
       <FlowLayout
+        steps={steps}
         step={0}
-        intro={`${keyGroup.accessKey ? `Access key ${keyGroup.accessKey}` : 'This key'} is used in ${plural(keyGroup.groupIds.length, 'Worker Group')}. Everything is selected. Untick anything that should keep the old key.`}
-        onExit={onExit}
+        intro={`${subject} is used in ${plural(keyGroup.groupIds.length, 'Worker Group')}. Everything ${possible > 0 ? 'known to use it ' : ''}is selected. Untick anything that should keep the old ${noun}.`}
+        trail={trail}
         footerEnd={
           <>
             <Button onClick={onExit}>Cancel</Button>
@@ -342,6 +451,24 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
         {showErrors && chosen.length === 0 && (
           <div className="span-12">
             <Alert appearance="danger">Select at least one row to continue.</Alert>
+          </div>
+        )}
+        {differentKeys && (
+          <div className="span-12">
+            <Alert appearance="info" title="More than one key is in use">
+              {kind === 'client'
+                ? 'These use different client secrets of the same application. '
+                : 'These use different keys for the same access, most likely the primary and the secondary. '}
+              The Details column says which. Untick any that should keep theirs.
+            </Alert>
+          </div>
+        )}
+        {possible > 0 && (
+          <div className="span-12">
+            <Alert appearance="info" title={`${plural(possible, 'more row')} may hold the same connection string`}>
+              Cribl doesn't show what a text secret holds, so these couldn't be matched. They are not selected. Select
+              one only if you know it should get the new connection string.
+            </Alert>
           </div>
         )}
         <div className="span-12 table-module">
@@ -367,9 +494,10 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
   if (step === 1) {
     return (
       <FlowLayout
+        steps={steps}
         step={1}
-        intro={`Enter the key pair that replaces ${oldKey}. Nothing is changed until you confirm on the next step.`}
-        onExit={onExit}
+        intro={`${subject} gets replaced. Nothing is changed until you confirm on the next step.`}
+        trail={trail}
         footerStart={<Button onClick={() => setStep(0)}>Previous</Button>}
         footerEnd={
           <>
@@ -377,7 +505,7 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
             <Button
               variant="primary"
               onClick={() => {
-                if (accessKeyMissing || secretKeyMissing) setShowErrors(true);
+                if (!credential) setShowErrors(true);
                 else {
                   setShowErrors(false);
                   setStep(2);
@@ -390,29 +518,27 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
         }
       >
         <div className="span-6 modal-stack">
-          <TextField
-            label="New access key"
-            required
-            autoComplete="off"
-            spellCheck={false}
-            value={accessKey}
-            onChange={setAccessKey}
-            appearance={showErrors && accessKeyMissing ? 'danger' : 'default'}
-            helperText={showErrors && accessKeyMissing ? 'Enter the new access key.' : undefined}
-          />
+          {kind === 'aws' && (
+            <TextField
+              label="New access key"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              value={accessKey}
+              onChange={setAccessKey}
+              appearance={showErrors && entry.accessKeyError ? 'danger' : 'default'}
+              helperText={showErrors ? entry.accessKeyError : undefined}
+            />
+          )}
           <PasswordField
-            label="New secret key"
+            label={SECRET_FIELDS[kind].label}
             required
             autoComplete="new-password"
             spellCheck={false}
             value={secretKey}
             onChange={setSecretKey}
-            appearance={showErrors && secretKeyMissing ? 'danger' : 'default'}
-            helperText={
-              showErrors && secretKeyMissing
-                ? 'Enter the new secret key.'
-                : 'No quotes needed. Sent only to Cribl; this app does not keep it.'
-            }
+            appearance={showErrors && entry.secretError ? 'danger' : 'default'}
+            helperText={(showErrors && entry.secretError) || SECRET_FIELDS[kind].helperText}
           />
         </div>
       </FlowLayout>
@@ -422,56 +548,52 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
   if (step === 3 && update.name === 'done') {
     const changedGroups = [...new Set(update.results.filter((r) => r.ok).map((r) => r.target.groupId))].sort();
     const changed = Object.fromEntries(changedGroups.map((groupId) => [groupId, savedFiles[groupId] ?? []]));
-    return <DeployStep savedFiles={changed} onSettled={onDeploySettled} onExit={onExit} />;
+    return <DeployStep steps={steps} trail={trail} savedFiles={changed} onSettled={onDeploySettled} onExit={onExit} />;
   }
 
   // Step 2: the confirmation, then the progress and result of the update itself.
   if (update.name === 'idle') {
+    const warnings = connectionWarnings(keyGroup, enteredKey(secretKey), chosen);
     return (
       <FlowLayout
+        steps={steps}
         step={2}
         intro="Check what is about to change. This is the last step before the keys are overwritten."
-        onExit={onExit}
+        trail={trail}
         footerStart={<Button onClick={() => setStep(1)}>Previous</Button>}
         footerEnd={
           <>
             <Button onClick={onExit}>Cancel</Button>
             <Button variant="primary" onClick={() => void runUpdate(chosen, [])}>
-              {`Update ${what}`}
+              {`Update ${kindCount > 2 ? plural(chosen.length, 'item') : what}`}
             </Button>
           </>
         }
       >
         <div className="span-8 modal-stack">
           <div className="target-list">
-            <div className="target-group">
-              <Text variant="body-sm-normal" color="subtle">
-                Current access key
-              </Text>
-              <Text variant="code">{keyGroup.accessKey || 'Not set'}</Text>
-            </div>
-            <div className="target-group">
-              <Text variant="body-sm-normal" color="subtle">
-                New access key
-              </Text>
-              <Text variant="code">{newAccessKey}</Text>
-            </div>
-            <div className="target-group">
-              <Text variant="body-sm-normal" color="subtle">
-                New secret key
-              </Text>
-              <Text>Entered, hidden</Text>
-            </div>
+            {reviewLines(keyGroup, credential).map(([label, value]) => (
+              <div className="target-group" key={label}>
+                <Text variant="body-sm-normal" color="subtle">
+                  {label}
+                </Text>
+                <Text variant={value === HIDDEN ? 'body-sm-normal' : 'code'}>{value}</Text>
+              </div>
+            ))}
           </div>
           <Text as="p">
-            The new key pair will be saved to {what} in {plural(new Set(chosen.map((t) => t.groupId)).size, 'Worker Group')}:
+            The new {noun} will be saved to {what} in {plural(new Set(chosen.map((t) => t.groupId)).size, 'Worker Group')}:
           </Text>
           <TargetList targets={chosen} />
-          <Alert appearance="warning" title="This overwrites the current keys">
-            {hasSecrets
-              ? 'Everything listed above gets the new access key and secret key. A secret passes its new keys to everything that uses it, selected or not. '
-              : 'Everything listed above gets the new access key and secret key. '}
-            The keys in use now are replaced and can't be restored from this app.
+          {warnings.map((warning) => (
+            <Alert appearance="danger" title="Check the new connection string" key={warning}>
+              {warning}
+            </Alert>
+          ))}
+          <Alert appearance="warning" title={`This overwrites the current ${noun}`}>
+            Everything listed above gets the new {noun}.{' '}
+            {hasSecrets && 'A secret passes it on to everything that uses the secret, selected or not. '}
+            What is in use now is replaced and can't be restored from this app.
           </Alert>
         </div>
       </FlowLayout>
@@ -480,7 +602,7 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
 
   if (update.name === 'running') {
     return (
-      <FlowLayout step={2} intro="Saving the new key pair. Keep this window open." onExit={onExit}>
+      <FlowLayout steps={steps} step={2} intro="Saving the new key. Keep this window open." trail={trail}>
         <div className="span-8 modal-stack">
           <Text as="p">
             {update.done} of {update.total} done.
@@ -504,13 +626,14 @@ export function RotateFlow({ keyGroup, secrets, onUpdated, onDeploySettled, save
 
   return (
     <FlowLayout
+      steps={steps}
       step={2}
       intro={
         failed.length === 0
-          ? 'The new key pair is saved. One step is left: deploying it to the workers.'
+          ? 'The new key is saved. One step is left: deploying it to the workers.'
           : 'Some updates failed. Retry them here, or continue with what was saved.'
       }
-      onExit={onExit}
+      trail={trail}
       footerEnd={
         <>
           <Button

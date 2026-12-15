@@ -1,8 +1,8 @@
-// How Cribl reads the Access key and Secret key fields of an S3 Destination that uses Manual
-// authentication. From its documentation: the value "can be a constant or a JavaScript expression.
+// How Cribl reads the Access key and Secret key fields of an S3 Destination or S3 Collector that uses
+// Manual authentication. From its documentation: the value "can be a constant or a JavaScript expression.
 // Enclose values that contain special characters (like /) or JavaScript expressions in single
 // quotes or backticks." An AWS secret key nearly always contains `/` or `+`. Which types have such
-// fields is recorded with the types, in destinations.ts; every other type takes a key as it stands.
+// fields is recorded with the types, in credentials.ts; every other type takes a key as it stands.
 
 const QUOTES = ["'", '"', '`'];
 /** A constant that needs no quotes: letters, digits and underscores only. */

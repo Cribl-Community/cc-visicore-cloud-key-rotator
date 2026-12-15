@@ -78,7 +78,7 @@ export function useDeploy(initialSavedFiles: SavedFiles, onSettled: (results: De
   const [savedFiles] = useState(initialSavedFiles);
   const groupIds = useMemo(() => Object.keys(savedFiles).sort(), [savedFiles]);
   const [phase, setPhase] = useState<DeployPhase>({ name: 'confirm' });
-  const [message, setMessage] = useState('Update S3 credentials');
+  const [message, setMessage] = useState('Rotate keys');
   const [showMessageError, setShowMessageError] = useState(false);
   const [changes, setChanges] = useState<GroupChanges[]>();
   const [chosenActions, setChosenActions] = useState<Record<string, DeployAction>>({});
