@@ -194,8 +194,8 @@ The app makes no external calls. `proxies.yml` declares no domains.
 
 ## Support
 
-### Internal Only
-This app is intended for internal use. Contact the person or team who installed it.
+### Community Built
+This app is provided as a community contribution by VisiCore. It does not carry an official support commitment from Cribl. Open an issue in the [GitHub repository](https://github.com/Cribl-Community/cc-visicore-cloud-key-rotator) or email CriblPacks@VisiCoreTech.com.
 
 ## Known Limitations
 
@@ -243,7 +243,7 @@ npm run package
 
 ## License
 
-No license has been chosen for this app yet.
+This app is licensed under the [Apache License 2.0](https://github.com/Cribl-Community/cc-visicore-cloud-key-rotator/blob/main/LICENSE). Copyright 2026 VisiCore.
 
 ## App Metadata
 
@@ -251,15 +251,16 @@ No license has been chosen for this app yet.
 |---|---|
 | App Name | Cloud Key Rotator |
 | App ID | cc-visicore-cloud-key-rotator |
-| Version | 2.1.2 |
+| Version | 2.1.3 |
 | Author | Andrew Hendrix - CriblPacks@VisiCoreTech.com |
-| Support Model | internal-only |
-| Support Label | Internal Only |
-| Support Contact | The person or team who installed the app |
-| License | Not set |
+| Support Model | community-built |
+| Support Label | Community Built |
+| Support Contact | CriblPacks@VisiCoreTech.com or GitHub issues |
+| License | Apache-2.0 |
+| License File | [Apache License 2.0](https://github.com/Cribl-Community/cc-visicore-cloud-key-rotator/blob/main/LICENSE) |
 | Product Tags | stream |
 | Category | Administration |
 | Audience | admin, platform-owner |
-| Availability | internal |
+| Availability | preview |
 | Requires External Access | no |
 | README Schema Version | 1.0 |
