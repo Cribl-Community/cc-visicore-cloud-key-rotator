@@ -12,7 +12,9 @@ import {
   type SecretInfo,
   type UpdateResult,
 } from './lib/destinations';
-import { KeysPage, type KindFilter } from './pages/KeysPage';
+import type { Tile } from './lib/tiles';
+import { HomePage } from './pages/HomePage';
+import { ALL_KEYS_TITLE, KeysPage, type KindFilter } from './pages/KeysPage';
 import { RotateFlow } from './pages/RotateFlow';
 
 type LoadState =
@@ -20,8 +22,14 @@ type LoadState =
   | { status: 'ready'; data: LoadResult }
   | { status: 'error'; message: string };
 
-/** Which screen is showing. The rotate flow works from the data as it was when the flow opened. */
-type View = { name: 'keys' } | { name: 'rotate'; keyGroup: KeyGroup; secrets: SecretInfo[] };
+/** A list of keys: those of one tile, or every key when there is no tile. */
+type KeyList = { name: 'keys'; tile?: Tile };
+
+/**
+ * Which screen is showing. The rotate flow works from the data as it was when the flow opened, and
+ * goes back to the list it was opened from.
+ */
+type View = { name: 'home' } | KeyList | { name: 'rotate'; keyGroup: KeyGroup; secrets: SecretInfo[]; from: KeyList };
 
 function uniqueSorted(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -29,10 +37,12 @@ function uniqueSorted(values: string[]): string[] {
 
 function App() {
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
-  const [view, setView] = useState<View>({ name: 'keys' });
+  const [view, setView] = useState<View>({ name: 'home' });
   const [deployGroups, setDeployGroups] = useState<string[] | null>(null);
-  /** Kept here so the list comes back the way it was left after a rotation. */
-  const [usedBy, setUsedBy] = useState<KindFilter>('source');
+  /** These are kept here so a page comes back the way it was left. */
+  const [search, setSearch] = useState('');
+  const [showUnused, setShowUnused] = useState(false);
+  const [usedBy, setUsedBy] = useState<KindFilter>('all');
   /**
    * Worker Groups with keys this session saved but has not deployed, each with the files the keys
    * were saved to and that this session has not committed yet.
@@ -91,7 +101,10 @@ function App() {
     });
   };
 
+  const goHome = () => setView({ name: 'home' });
+
   if (view.name === 'rotate') {
+    const goBack = () => setView(view.from);
     return (
       <RotateFlow
         keyGroup={view.keyGroup}
@@ -99,24 +112,46 @@ function App() {
         onUpdated={onUpdated}
         onDeploySettled={onDeploySettled}
         savedFiles={undeployed}
-        onExit={() => setView({ name: 'keys' })}
+        trail={[
+          { label: 'Keys', onPress: goHome },
+          { label: view.from.tile?.title ?? ALL_KEYS_TITLE, onPress: goBack },
+        ]}
+        onExit={goBack}
       />
     );
   }
 
+  const shared = {
+    data,
+    isLoading: load.status === 'loading',
+    errorMessage: load.status === 'error' ? load.message : undefined,
+    undeployed: undeployedGroups,
+    onReload: reload,
+    onDeploy: setDeployGroups,
+  };
+
   return (
     <>
-      <KeysPage
-        data={data}
-        isLoading={load.status === 'loading'}
-        errorMessage={load.status === 'error' ? load.message : undefined}
-        undeployed={undeployedGroups}
-        usedBy={usedBy}
-        onUsedByChange={setUsedBy}
-        onReload={reload}
-        onRotate={(keyGroup) => setView({ name: 'rotate', keyGroup, secrets: data?.secrets ?? [] })}
-        onDeploy={setDeployGroups}
-      />
+      {view.name === 'home' ? (
+        <HomePage
+          {...shared}
+          search={search}
+          onSearchChange={setSearch}
+          showUnused={showUnused}
+          onShowUnusedChange={setShowUnused}
+          onOpenTile={(tile) => setView({ name: 'keys', tile })}
+          onViewAll={() => setView({ name: 'keys' })}
+        />
+      ) : (
+        <KeysPage
+          {...shared}
+          tile={view.tile}
+          usedBy={usedBy}
+          onUsedByChange={setUsedBy}
+          onHome={goHome}
+          onRotate={(keyGroup) => setView({ name: 'rotate', keyGroup, secrets: data?.secrets ?? [], from: view })}
+        />
+      )}
       {deployGroups && (
         <DeployModal
           savedFiles={Object.fromEntries(deployGroups.map((groupId) => [groupId, undeployed[groupId] ?? []]))}

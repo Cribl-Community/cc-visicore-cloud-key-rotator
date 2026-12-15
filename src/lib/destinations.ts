@@ -19,76 +19,73 @@ import {
   replaceSecret,
   type SecretConfig,
 } from '../api/cribl';
+import {
+  awsIdentity,
+  coveredTypes,
+  CREDENTIALS,
+  type CoveredType,
+  type CredentialKind,
+  type Holding,
+  type Identity,
+  locationOf,
+  type NewCredential,
+  readHolding,
+  regionOf,
+  secretsReferredTo,
+  secretWithCredential,
+  typeIdOf,
+  unreadConnection,
+  withCredential,
+} from './credentials';
 import { hideSecrets } from './diffSecrets';
-import { readStoredKey, toStoredKey } from './keyValue';
 import { listOf, plural } from './text';
 
 export type { ItemKind };
 
-type S3Type = {
-  label: string;
-  /**
-   * How Cribl reads the type's Access key and Secret key fields. `expression`: a constant or a
-   * JavaScript expression, where a value with special characters belongs in quotes. `plain`: the
-   * key exactly as it stands, so quotes would become part of the key.
-   */
-  keys: 'expression' | 'plain';
+/** In the order every list uses. */
+export const KINDS: ItemKind[] = ['source', 'collector', 'destination'];
+export const KIND_LABELS: Record<ItemKind, string> = {
+  source: 'Source',
+  collector: 'Collector',
+  destination: 'Destination',
 };
+
+/** The names Cribl's list of what uses a secret has for the kinds this app knows. */
+const REFERENCE_KINDS: Record<string, ItemKind> = {
+  inputs: 'source',
+  outputs: 'destination',
+  savedJobs: 'collector',
+};
+
+/** Fields the API adds when reading an item; they are not part of its configuration. */
+const READ_ONLY_FIELDS = ['status', 'notifications', 'history', 'savedState', '__srcGroup', '__srcOverridden'];
 
 /**
- * The Source and Destination types that reach S3 with an AWS access key / secret key pair. Which
- * types take an expression is from Cribl's API spec (4.21): only the S3 and S3 data lake
- * Destinations do. Cribl's own S3 Source form takes both keys as plain text.
- */
-const S3_TYPES: Record<ItemKind, Record<string, S3Type>> = {
-  source: {
-    s3: { label: 'Amazon S3', keys: 'plain' },
-    s3_inventory: { label: 'Amazon S3 Inventory', keys: 'plain' },
-    security_lake: { label: 'Amazon Security Lake', keys: 'plain' },
-  },
-  destination: {
-    s3: { label: 'Amazon S3', keys: 'expression' },
-    dl_s3: { label: 'Amazon S3 data lake', keys: 'expression' },
-    security_lake: { label: 'Amazon Security Lake', keys: 'plain' },
-  },
-};
-
-export const KINDS: ItemKind[] = ['source', 'destination'];
-export const KIND_LABELS: Record<ItemKind, string> = { source: 'Source', destination: 'Destination' };
-
-const AUTH_LABELS: Record<string, string> = {
-  auto: 'Auto',
-  manual: 'Manual',
-  secret: 'Secret',
-};
-
-/** What the kinds of things that can use a secret are called in Cribl. */
-const REFERENCE_LABELS: Record<string, string> = {
-  inputs: KIND_LABELS.source,
-  outputs: KIND_LABELS.destination,
-  savedJobs: 'Collector',
-};
-
-/** Fields the API adds when reading a Source or Destination; they are not part of its configuration. */
-const READ_ONLY_FIELDS = ['status', 'notifications', '__srcGroup', '__srcOverridden'];
-
-/**
- * One S3 Source or Destination in one Worker Group. Deliberately holds no secret key: the list
- * response is reduced to these display fields as soon as it arrives.
+ * One Source, Collector or Destination in one Worker Group. Deliberately holds nothing secret: the
+ * list response is reduced to these display fields as soon as it arrives.
  */
 export type ItemRow = {
-  /** Unique across kinds and Worker Groups. */
+  /** Unique across kinds and Worker Groups. An item that uses two credentials has a row for each. */
   id: string;
   kind: ItemKind;
   itemId: string;
   groupId: string;
+  /** Cribl's ID of the type, e.g. `azure_blob`. Sources and Destinations share some. */
+  typeId: string;
   type: string;
-  /** Where it reads from or writes to: a Source's queue, a Destination's bucket. */
+  /** Where it reads from or writes to: a queue, a bucket, a container, or event hubs. */
   location: string;
   region: string;
   /** The authentication method and, when the row can't be selected, the reason. */
   auth: string;
-  accessKey: string;
+  credential: CredentialKind;
+  /** Which credential it uses. */
+  identity: Identity;
+  /**
+   * "Key 1 of 2" when others with the same identity hold a different key, as with the primary and
+   * secondary key of one Event Hubs policy. Empty otherwise.
+   */
+  keyNote: string;
   /** The stored secret it takes its keys from; empty unless it uses Secret authentication. */
   secretId: string;
   /** True when this app can't change the keys it uses. */
@@ -98,13 +95,15 @@ export type ItemRow = {
 /** Something that takes its keys from a secret. `label` is what Cribl calls it, e.g. "Source". */
 export type SecretUser = { label: string; id: string };
 
-/** A stored secret that at least one S3 Source or Destination takes its keys from. */
+/** A stored secret that at least one covered Source, Collector or Destination takes its keys from. */
 export type SecretInfo = {
   /** Unique across Worker Groups. */
   key: string;
   groupId: string;
   secretId: string;
+  /** The access key of an API key pair. Cribl does not return what any other type of secret holds. */
   accessKey: string;
+  secretType: string;
   /** Why this app can't change the secret, phrased to follow "is"; empty when it can. */
   lockedReason: string;
   /** Everything known to take its keys from the secret. */
@@ -113,13 +112,17 @@ export type SecretInfo = {
   usersComplete: boolean;
 };
 
-/** Everything this app can update that currently uses one access key, across all Worker Groups. */
+/** Everything this app can update that currently uses one credential, across all Worker Groups. */
 export type KeyGroup = {
-  /** Unique: the access key, or a placeholder when none is set. */
   id: string;
-  /** The access key as stored in Cribl; empty when none is set. */
-  accessKey: string;
+  credential: CredentialKind;
+  identity: Identity;
   rows: ItemRow[];
+  /**
+   * Rows that may use the same connection string, or may not: one of the two is in a text secret,
+   * and Cribl does not say what that holds. Offered, never assumed.
+   */
+  possibleRows: ItemRow[];
   groupIds: string[];
   secretIds: string[];
 };
@@ -128,19 +131,17 @@ export type LoadResult = {
   rows: ItemRow[];
   secrets: SecretInfo[];
   groupCount: number;
-  /** Worker Groups whose Sources or Destinations could not be read. */
+  /** Worker Groups whose Sources, Collectors or Destinations could not be read. */
   failures: { groupId: string; message: string }[];
 };
 
-export type Credentials = { accessKey: string; secretKey: string };
-
-/** One thing an update writes to: a Source or Destination that holds its own keys, or a stored secret. */
+/** One thing an update writes to: something that holds its own keys, or a stored secret. */
 export type UpdateTarget = {
   /** Unique across kinds and Worker Groups. */
   key: string;
   kind: ItemKind | 'secret';
   groupId: string;
-  /** Source ID, Destination ID or secret ID. */
+  /** The ID of the Source, Collector, Destination or secret. */
   name: string;
   /** The selected rows this target covers. One secret can cover several. */
   rows: ItemRow[];
@@ -148,6 +149,8 @@ export type UpdateTarget = {
   usedBy: SecretUser[];
   /** For a secret: false when the Collectors and other things that use it could not be listed. */
   usersComplete: boolean;
+  /** False when it may hold a different connection string. See `KeyGroup.possibleRows`. */
+  isCertain: boolean;
 };
 
 export type UpdateResult = { target: UpdateTarget; ok: boolean; message: string };
@@ -169,53 +172,20 @@ function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-function authMethodOf(config: ItemConfig): string {
-  // Saved without the field, a Source or Destination uses the default, Auto.
-  return str(config.awsAuthenticationMethod) || 'auto';
-}
-
-/** The stored secret a Source or Destination takes its AWS keys from, or '' when it uses none. */
-function secretIdOf(config: ItemConfig): string {
-  return authMethodOf(config) === 'secret' ? str(config.awsSecret) : '';
-}
-
 function secretKeyOf(groupId: string, secretId: string): string {
   return `${groupId}/${secretId}`;
 }
 
-/** Bucket and queue are JavaScript expressions; show a plain quoted constant without its quotes. */
-function displayExpression(expression: string): string {
-  const literal = /^(['"`])([^'"`$]*)\1$/.exec(expression.trim());
-  return literal ? literal[2] : expression;
-}
-
-/**
- * Why this app leaves the keys of a Manual Source or Destination alone, or '' when it can change
- * them. Overwriting either case below would not do what the user expects.
- */
-function manualLock(kind: ItemKind, config: ItemConfig): string {
-  // Cribl replaces a field bound to a variable with the variable's value when it runs.
-  if (str(config.__template_awsApiKey) || str(config.__template_awsSecretKey)) return 'key bound to a variable';
-  // An expression reads the key from somewhere else, such as a secret or an environment variable.
-  const expression =
-    S3_TYPES[kind][config.type].keys === 'expression' && readStoredKey(str(config.awsApiKey)).kind === 'expression';
-  return expression ? 'key set by an expression' : '';
-}
-
-/** The access key a Manual Source or Destination holds, without the quotes an expression field adds. */
-function manualAccessKey(kind: ItemKind, config: ItemConfig): string {
-  const stored = str(config.awsApiKey);
-  if (S3_TYPES[kind][config.type].keys === 'plain') return stored;
-  const key = readStoredKey(stored);
-  return key.kind === 'constant' ? key.value : '';
-}
-
-/** Why this app can't change the secret, or '' when it can. */
+/** Why this app can't change the secret whatever it is used for, or '' when it can. */
 function secretLock(secret: SecretConfig): string {
-  if (secret.secretType !== 'keypair') return 'not an API key pair';
   // A secret shared from a global secret folder is read-only inside the Worker Group.
-  if (secret.readOnly === true || str(secret.folderId)) return 'managed outside this Worker Group';
-  return '';
+  return secret.readOnly === true || str(secret.folderId) ? 'managed outside this Worker Group' : '';
+}
+
+/** Why a secret of this type can't hold the credential, or '' when it can. */
+function secretTypeLock(secretType: string, credential: CredentialKind): string {
+  const { secretType: needed, wrongSecretType } = CREDENTIALS[credential];
+  return secretType === needed ? '' : wrongSecretType;
 }
 
 /** "Sources s3_in, sqs_in · Destination s3_out · Collector replay". */
@@ -225,35 +195,41 @@ export function describeUsers(users: SecretUser[]): string {
     .join(' · ');
 }
 
+/** Per kind, the IDs of what refers to one secret. */
+type SecretUserIds = Record<ItemKind, string[]>;
+
 /** Reads one secret and what uses it. Never rejects: a secret that can't be read is reported as locked. */
 async function loadSecret(
   groupId: string,
   secretId: string,
-  known: Record<ItemKind, string[]>,
+  known: SecretUserIds,
+  collectorsRead: boolean,
 ): Promise<SecretInfo> {
   const [secret, references] = await Promise.allSettled([
     getSecret(groupId, secretId),
     listSecretReferences(groupId, secretId),
   ]);
 
-  // Sources and Destinations come from the lists this app already read; the references add Collectors.
+  // What the lists this app already read refer to, plus what Cribl itself reports.
   const users: Record<ItemKind, Set<string>> = {
     source: new Set(known.source),
+    collector: new Set(known.collector),
     destination: new Set(known.destination),
   };
   const others: SecretUser[] = [];
   if (references.status === 'fulfilled') {
     for (const reference of references.value) {
-      if (reference.type === 'inputs') users.source.add(reference.id);
-      else if (reference.type === 'outputs') users.destination.add(reference.id);
-      else others.push({ label: REFERENCE_LABELS[reference.type] ?? reference.type, id: reference.id });
+      if (Object.hasOwn(REFERENCE_KINDS, reference.type)) users[REFERENCE_KINDS[reference.type]].add(reference.id);
+      else others.push({ label: reference.type, id: reference.id });
     }
   }
 
   let accessKey = '';
+  let secretType = '';
   let lockedReason: string;
   if (secret.status === 'fulfilled') {
     accessKey = str(secret.value.apiKey);
+    secretType = secret.value.secretType;
     lockedReason = secretLock(secret.value);
   } else if (secret.reason instanceof ApiError && secret.reason.status === 404) {
     lockedReason = 'not found';
@@ -266,62 +242,95 @@ async function loadSecret(
     groupId,
     secretId,
     accessKey,
+    secretType,
     lockedReason,
     usedBy: [
       ...KINDS.flatMap((kind) => [...users[kind]].sort().map((id) => ({ label: KIND_LABELS[kind], id }))),
       ...others.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id)),
     ],
-    usersComplete: references.status === 'fulfilled',
+    usersComplete: references.status === 'fulfilled' && collectorsRead,
   };
 }
 
-function toRow(kind: ItemKind, groupId: string, config: ItemConfig, secrets: Map<string, SecretInfo>): ItemRow {
-  const method = authMethodOf(config);
-  const secretId = secretIdOf(config);
-  const secret = secrets.get(secretKeyOf(groupId, secretId));
+/** Which credential something uses, when it takes it from a secret. */
+function secretIdentity(holding: Holding, secret: SecretInfo | undefined, scope: string, rowId: string): Identity {
+  if (holding.identity) return holding.identity;
+  // A client secret is identified by its client ID, so only these two are left.
+  return holding.kind === 'storage' || holding.kind === 'eventhub'
+    ? unreadConnection(holding.kind, scope, secret?.key ?? rowId)
+    : awsIdentity(secret?.accessKey ?? '');
+}
 
-  let auth = AUTH_LABELS[method] ?? method;
-  let accessKey = '';
+/** One credential of one covered item. Short-lived: `holding` still has the secret part. */
+type LoadedItem = {
+  id: string;
+  kind: ItemKind;
+  groupId: string;
+  config: ItemConfig;
+  type: CoveredType;
+  holding: Holding;
+};
+
+function toRow(item: LoadedItem, secret: SecretInfo | undefined, scope: string, keyNote: string): ItemRow {
+  const { id, kind, groupId, config, type, holding } = item;
+  let auth = holding.methodLabel;
   let isDisabled = true;
-  if (method === 'manual') {
-    const lock = manualLock(kind, config);
-    if (lock) auth = `Manual (${lock})`;
-    else accessKey = manualAccessKey(kind, config);
-    isDisabled = lock !== '';
+  if (holding.method === 'manual') {
+    if (holding.lock) auth = `Manual (${holding.lock})`;
+    isDisabled = holding.lock !== '';
   } else if (secret) {
-    auth = secret.lockedReason ? `Secret: ${secretId} (${secret.lockedReason})` : `Secret: ${secretId}`;
-    accessKey = secret.accessKey;
-    isDisabled = secret.lockedReason !== '';
-  } else if (method === 'secret') {
+    const lock = secret.lockedReason || secretTypeLock(secret.secretType, holding.kind);
+    auth = lock ? `Secret: ${secret.secretId} (${lock})` : `Secret: ${secret.secretId}`;
+    isDisabled = lock !== '';
+  } else if (holding.method === 'secret') {
     auth = 'Secret (none chosen)';
   }
 
   return {
-    id: `${groupId}/${kind}/${config.id}`,
+    id,
     kind,
     itemId: config.id,
     groupId,
-    type: S3_TYPES[kind][config.type].label,
-    location: displayExpression(str(kind === 'source' ? config.queueName : config.bucket)),
-    region: str(config.region),
+    typeId: typeIdOf(kind, config),
+    type: type.label,
+    location: locationOf(type, config),
+    region: regionOf(type, config),
     auth,
-    accessKey,
-    secretId,
+    credential: holding.kind,
+    identity: secretIdentity(holding, secret, scope, id),
+    keyNote,
+    secretId: holding.secretId,
     isDisabled,
   };
 }
 
-/** Reads the S3 Sources and Destinations of every Worker Group, and the secrets they point to. */
+/** For each item whose identity is shared by items with a different key: which of those keys it holds. */
+function noteDifferentKeys(items: LoadedItem[]): Map<string, string> {
+  const notes = new Map<string, string>();
+  const readable = items.filter(({ holding }) => holding.identity?.known && holding.secretPart);
+  for (const sharing of groupBy(readable, ({ holding }) => holding.identity!.id).values()) {
+    const keys = [...new Set(sharing.map(({ holding }) => holding.secretPart))];
+    if (keys.length === 1) continue;
+    for (const { id, holding } of sharing) {
+      notes.set(id, `Key ${keys.indexOf(holding.secretPart) + 1} of ${keys.length}`);
+    }
+  }
+  return notes;
+}
+
+/** Reads the covered items of every Worker Group, and the secrets they point to. */
 export async function loadItems(): Promise<LoadResult> {
   const groups = await listWorkerGroups();
   const reads = groups.flatMap((group) => KINDS.map((kind) => ({ groupId: group.id, kind })));
   const settled = await Promise.allSettled(reads.map(({ kind, groupId }) => listItems(kind, groupId)));
 
-  const s3Items: { kind: ItemKind; groupId: string; config: ItemConfig }[] = [];
-  /** Every Source and Destination, of any type, by the secret it takes its AWS keys from. */
-  const usersBySecret = new Map<string, Record<ItemKind, string[]>>();
-  /** Only secrets that an S3 Source or Destination points to are ever read. */
+  const items: LoadedItem[] = [];
+  /** Every item, of any type, by the secrets it refers to. */
+  const usersBySecret = new Map<string, SecretUserIds>();
+  /** Only secrets that a covered item points to are ever read. */
   const wanted = new Map<string, { groupId: string; secretId: string }>();
+  /** The namespace of the connection string in a secret, from whatever uses it and names one. */
+  const scopes = new Map<string, string>();
   const failed = new Map<string, { kind: ItemKind; message: string }[]>();
 
   settled.forEach((result, index) => {
@@ -331,29 +340,43 @@ export async function loadItems(): Promise<LoadResult> {
       return;
     }
     for (const config of result.value) {
-      const secretId = secretIdOf(config);
-      const key = secretKeyOf(groupId, secretId);
-      if (secretId) {
-        const users = usersBySecret.get(key) ?? { source: [], destination: [] };
+      for (const secretId of secretsReferredTo(config)) {
+        const key = secretKeyOf(groupId, secretId);
+        const users = usersBySecret.get(key) ?? { source: [], collector: [], destination: [] };
         users[kind].push(config.id);
         usersBySecret.set(key, users);
       }
-      if (!(config.type in S3_TYPES[kind])) continue;
-      s3Items.push({ kind, groupId, config });
-      if (secretId) wanted.set(key, { groupId, secretId });
+      coveredTypes(kind, config).forEach((type, purpose) => {
+        const id = `${groupId}/${kind}/${config.id}${purpose > 0 ? `#${purpose}` : ''}`;
+        const holding = readHolding(type, config, id);
+        items.push({ id, kind, groupId, config, type, holding });
+        if (!holding.secretId) return;
+        const key = secretKeyOf(groupId, holding.secretId);
+        wanted.set(key, { groupId, secretId: holding.secretId });
+        if (holding.scope) scopes.set(key, holding.scope);
+      });
     }
   });
 
   const secrets = await Promise.all(
     [...wanted].map(([key, { groupId, secretId }]) =>
-      loadSecret(groupId, secretId, usersBySecret.get(key) ?? { source: [], destination: [] }),
+      loadSecret(
+        groupId,
+        secretId,
+        usersBySecret.get(key) ?? { source: [], collector: [], destination: [] },
+        !failed.get(groupId)?.some((failure) => failure.kind === 'collector'),
+      ),
     ),
   );
   const secretsByKey = new Map(secrets.map((secret) => [secret.key, secret]));
-  const rows = s3Items.map(({ kind, groupId, config }) => toRow(kind, groupId, config, secretsByKey));
+  const keyNotes = noteDifferentKeys(items);
+  const rows = items.map((item) => {
+    const key = secretKeyOf(item.groupId, item.holding.secretId);
+    return toRow(item, secretsByKey.get(key), scopes.get(key) ?? '', keyNotes.get(item.id) ?? '');
+  });
 
   const failures = [...failed].map(([groupId, reasons]) => {
-    // A Worker Group that can't be read at all fails both reads the same way: say it once.
+    // A Worker Group that can't be read at all fails every read the same way: say it once.
     const sameReason = reasons.length === KINDS.length && reasons.every((r) => r.message === reasons[0].message);
     const message = sameReason
       ? reasons[0].message
@@ -363,16 +386,29 @@ export async function loadItems(): Promise<LoadResult> {
   return { rows, secrets, groupCount: groups.length, failures };
 }
 
-/** Groups the Sources and Destinations this app can update by the access key they use now. */
-export function groupByAccessKey(rows: ItemRow[]): KeyGroup[] {
+/** True when the two may hold the same connection string and this app has no way to tell. */
+function mayMatch(a: Identity, b: Identity): boolean {
+  if (a.known && b.known) return false;
+  return a.scope === b.scope || a.scope === '' || b.scope === '';
+}
+
+/** Groups what this app can update by the credential it uses now. */
+export function groupByKey(rows: ItemRow[]): KeyGroup[] {
   const usable = rows.filter((row) => !row.isDisabled);
-  return [...groupBy(usable, (row) => row.accessKey)].map(([accessKey, keyRows]) => ({
-    id: accessKey || '(none)',
-    accessKey,
-    rows: keyRows,
-    groupIds: [...new Set(keyRows.map((row) => row.groupId))].sort(),
-    secretIds: [...new Set(keyRows.map((row) => row.secretId).filter(Boolean))].sort(),
-  }));
+  return [...groupBy(usable, (row) => row.identity.id)].map(([id, keyRows]) => {
+    const { credential, identity } = keyRows[0];
+    return {
+      id,
+      credential,
+      identity,
+      rows: keyRows,
+      possibleRows: usable.filter(
+        (row) => row.credential === credential && row.identity.id !== id && mayMatch(row.identity, identity),
+      ),
+      groupIds: [...new Set(keyRows.map((row) => row.groupId))].sort(),
+      secretIds: [...new Set(keyRows.map((row) => row.secretId).filter(Boolean))].sort(),
+    };
+  });
 }
 
 export function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
@@ -386,22 +422,31 @@ export function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[
   return groups;
 }
 
-/** "2 Sources", "2 Sources and 3 Destinations". Empty when there are neither. */
-export function countByKind(items: { kind: string }[]): string {
-  const parts = KINDS.map((kind) => {
+/** One row per item: an item that uses the same credential for two purposes counts once. */
+export function uniqueItems(rows: ItemRow[]): ItemRow[] {
+  return [...new Map(rows.map((row) => [`${row.groupId}/${row.kind}/${row.itemId}`, row])).values()];
+}
+
+function kindCounts(items: { kind: string }[]): string[] {
+  return KINDS.map((kind) => {
     const count = items.filter((item) => item.kind === kind).length;
     return count > 0 ? plural(count, KIND_LABELS[kind]) : '';
-  });
-  return listOf(parts.filter(Boolean));
+  }).filter(Boolean);
+}
+
+/** "2 Sources", "2 Sources, 1 Collector, and 3 Destinations". Empty when there are none. */
+export function countByKind(items: { kind: string }[]): string {
+  return listOf(kindCounts(items));
 }
 
 /**
- * Turns the selected rows into what will actually be written: each Manual Source or Destination
- * itself, and each secret once, however many of the selected rows use it.
+ * Turns everything that uses a credential, or may use it, into what can be written: each Manual
+ * item itself, and each secret once, however many rows use it.
  */
-export function planUpdate(rows: ItemRow[], secrets: SecretInfo[]): UpdateTarget[] {
+export function planUpdate({ rows, possibleRows }: KeyGroup, secrets: SecretInfo[]): UpdateTarget[] {
   const targets = new Map<string, UpdateTarget>();
-  for (const row of rows) {
+  for (const row of [...rows, ...possibleRows]) {
+    const isCertain = rows.includes(row);
     if (!row.secretId) {
       const key = `${row.kind}:${row.groupId}/${row.itemId}`;
       targets.set(key, {
@@ -412,6 +457,7 @@ export function planUpdate(rows: ItemRow[], secrets: SecretInfo[]): UpdateTarget
         rows: [row],
         usedBy: [],
         usersComplete: true,
+        isCertain,
       });
       continue;
     }
@@ -431,6 +477,7 @@ export function planUpdate(rows: ItemRow[], secrets: SecretInfo[]): UpdateTarget
       rows: [row],
       usedBy: info?.usedBy ?? [{ label: KIND_LABELS[row.kind], id: row.itemId }],
       usersComplete: info?.usersComplete ?? false,
+      isCertain,
     });
   }
   return [...targets.values()];
@@ -439,57 +486,46 @@ export function planUpdate(rows: ItemRow[], secrets: SecretInfo[]): UpdateTarget
 /** "3 Destinations", "1 secret", "2 Sources, 3 Destinations, and 1 secret". */
 export function describeTargets(targets: UpdateTarget[]): string {
   const secrets = targets.filter((target) => target.kind === 'secret').length;
-  const parts = [countByKind(targets), secrets > 0 ? plural(secrets, 'secret') : ''].filter(Boolean);
+  const parts = [...kindCounts(targets), ...(secrets > 0 ? [plural(secrets, 'secret')] : [])];
   return parts.length > 0 ? listOf(parts) : 'nothing';
 }
 
-async function updateItem(kind: ItemKind, target: UpdateTarget, credentials: Credentials): Promise<void> {
-  // The API replaces the whole Source or Destination, so start from its configuration as it is
-  // right now rather than from the copy read when the table loaded.
+async function updateItem(kind: ItemKind, target: UpdateTarget, credential: NewCredential): Promise<void> {
+  // The API replaces the whole item, so start from its configuration as it is right now rather than
+  // from the copy read when the table loaded.
   const current = await getItem(kind, target.groupId, target.name);
-  if (!(current.type in S3_TYPES[kind])) {
-    throw new Error(`This is no longer an S3 ${KIND_LABELS[kind]}. Refresh and try again.`);
+  const [found] = coveredTypes(kind, current)
+    .map((type) => ({ type, holding: readHolding(type, current, target.key) }))
+    .filter(({ holding }) => holding.kind === credential.kind);
+  if (!found) {
+    throw new Error(`This ${KIND_LABELS[kind]} no longer uses an ${CREDENTIALS[credential.kind].label}. Refresh and try again.`);
   }
-  if (authMethodOf(current) !== 'manual') {
+  const { type, holding } = found;
+  if (holding.method !== 'manual') {
     throw new Error('Authentication is no longer set to Manual. Refresh and try again.');
   }
-  const lock = manualLock(kind, current);
-  if (lock) throw new Error(`This now has its ${lock}. Refresh and try again.`);
+  if (holding.lock) throw new Error(`This now has its ${holding.lock}. Refresh and try again.`);
 
-  // A type that reads its key fields as expressions wants a key with special characters in quotes.
-  // Every other type takes the key as it stands: quotes there would become part of the key.
-  const write = S3_TYPES[kind][current.type].keys === 'expression' ? toStoredKey : (key: string) => key;
-  const next: ItemConfig = {
-    ...current,
-    awsApiKey: write(credentials.accessKey),
-    awsSecretKey: write(credentials.secretKey),
-  };
+  const next = withCredential(type, current, credential);
   for (const field of READ_ONLY_FIELDS) delete next[field];
   await replaceItem(kind, target.groupId, target.name, next);
 }
 
-async function updateSecret(target: UpdateTarget, credentials: Credentials): Promise<void> {
-  // Same as above: the API replaces the whole secret, so start from what it holds now. A secret
-  // stores the key pair itself, not an expression, so the keys are written without quotes.
+async function updateSecret(target: UpdateTarget, credential: NewCredential): Promise<void> {
+  // Same as above: the API replaces the whole secret, so start from what it holds now.
   const current = await getSecret(target.groupId, target.name);
-  const lock = secretLock(current);
+  const lock = secretLock(current) || secretTypeLock(current.secretType, credential.kind);
   if (lock) throw new Error(`This secret is ${lock}. Refresh and try again.`);
-
-  const next: SecretConfig = {
-    ...current,
-    apiKey: credentials.accessKey,
-    secretKey: credentials.secretKey,
-  };
-  await replaceSecret(target.groupId, target.name, next);
+  await replaceSecret(target.groupId, target.name, secretWithCredential(current, credential));
 }
 
 /**
- * Writes the new key pair to every target. Worker Groups run in parallel; the targets within one
+ * Writes the new credential to every target. Worker Groups run in parallel; the targets within one
  * Worker Group run one at a time, because they are saved to the same configuration files.
  */
 export async function updateCredentials(
   targets: UpdateTarget[],
-  credentials: Credentials,
+  credential: NewCredential,
   onProgress: (done: number) => void,
 ): Promise<UpdateResult[]> {
   let done = 0;
@@ -497,8 +533,8 @@ export async function updateCredentials(
     const results: UpdateResult[] = [];
     for (const target of groupTargets) {
       try {
-        if (target.kind === 'secret') await updateSecret(target, credentials);
-        else await updateItem(target.kind, target, credentials);
+        if (target.kind === 'secret') await updateSecret(target, credential);
+        else await updateItem(target.kind, target, credential);
         results.push({ target, ok: true, message: 'Updated' });
       } catch (err) {
         results.push({ target, ok: false, message: errorMessage(err) });
@@ -513,6 +549,7 @@ export async function updateCredentials(
 
 const CONFIG_FILES: Record<UpdateTarget['kind'], string> = {
   source: 'inputs',
+  collector: 'jobs',
   destination: 'outputs',
   secret: 'secrets',
 };

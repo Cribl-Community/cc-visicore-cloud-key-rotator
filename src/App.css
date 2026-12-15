@@ -158,3 +158,72 @@ body {
   flex-direction: column;
   gap: token('spacing.xs');
 }
+
+/* The homepage: one section of tiles each for Sources, Collectors and Destinations. */
+.tile-section {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.md');
+}
+
+.tile-section h2 {
+  margin: 0;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: token('spacing.lg');
+}
+
+/* Looks like the tiles of Cribl's own Sources and Destinations pages. The whole tile is one button. */
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: token('spacing.md');
+  min-height: 168px;
+  padding: token('spacing.xl') token('spacing.md') token('spacing.lg');
+  border: token('border.default');
+  border-radius: token('radius.md');
+  background-color: token('color.background.panel.solid');
+  color: token('color.foreground.default');
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.tile:hover:enabled {
+  border-color: token('color.border.accent.strong');
+  background-color: token('color.background.neutral.hover');
+}
+
+.tile:focus-visible {
+  outline: token('border.focus');
+  outline-offset: 2px;
+}
+
+/* A type nothing uses: there is nothing to open. */
+.tile:disabled {
+  cursor: default;
+}
+
+.tile:disabled .tile-logo {
+  opacity: 0.4;
+}
+
+/* Cribl marks Collectors with a purple bar. It stays purple while the pointer is on the tile. */
+.tile-collector,
+.tile-collector:hover:enabled {
+  border-bottom: 4px solid token('color.background.highlight.solid.default');
+}
+
+.tile-logo {
+  display: flex;
+}
+
+.tile-text {
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.xs');
+}

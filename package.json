@@ -1,7 +1,7 @@
 {
-  "name": "cc-visicore-s3-key-rotator",
+  "name": "cc-visicore-cloud-key-rotator",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.1.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -29,7 +29,7 @@
     "typescript": "~7.0.2",
     "vite": "^8.4.0"
   },
-  "displayName": "S3 Key Rotator",
+  "displayName": "Cloud Key Rotator",
   "author": "Andrew Hendrix - CriblPacks@VisiCoreTech.com",
   "cribl": {
     "type": "app",
@@ -41,5 +41,5 @@
       "stream"
     ]
   },
-  "description": "Rotate the AWS access key and secret key on many S3 Sources and Destinations and their secrets, across many Worker Groups, in one step."
+  "description": "Replace AWS access keys, Azure connection strings and Entra ID client secrets on S3, Azure Blob Storage and Event Hubs Sources, Collectors and Destinations, across many Worker Groups, in one step."
 }

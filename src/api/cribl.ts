@@ -20,16 +20,25 @@ export class ApiError extends Error {
 
 type ItemsResponse<T> = { items?: T[]; count?: number };
 
-/** Sources and Destinations are read and written the same way, each under its own collection. */
-export type ItemKind = 'source' | 'destination';
+/** Sources, Collectors and Destinations are read and written the same way, each under its own collection. */
+export type ItemKind = 'source' | 'collector' | 'destination';
 
-const COLLECTIONS: Record<ItemKind, string> = { source: 'inputs', destination: 'outputs' };
-const ITEM_NAMES: Record<ItemKind, string> = { source: 'Source', destination: 'Destination' };
+/** Cribl saves a Collector as a job. */
+const COLLECTIONS: Record<ItemKind, string> = {
+  source: 'system/inputs',
+  collector: 'lib/jobs',
+  destination: 'system/outputs',
+};
+const ITEM_NAMES: Record<ItemKind, string> = {
+  source: 'Source',
+  collector: 'Collector',
+  destination: 'Destination',
+};
 
-/** A Source or Destination exactly as the API returns it. Kept opaque: updates send it back whole. */
+/** A Source, Collector or Destination exactly as the API returns it. Kept opaque: updates send it back whole. */
 export type ItemConfig = Record<string, unknown> & { id: string; type: string };
 
-/** A stored secret as the API returns it. The API never returns the secret key itself. */
+/** A stored secret as the API returns it. The API never returns the secret part itself. */
 export type SecretConfig = Record<string, unknown> & { id: string; secretType: string };
 
 /** Something that takes its credentials from a secret. `type` is e.g. `inputs` or `outputs`. */
@@ -124,26 +133,26 @@ export async function listWorkerGroups(): Promise<WorkerGroup[]> {
 }
 
 export async function listItems(kind: ItemKind, groupId: string): Promise<ItemConfig[]> {
-  const res = await request<ItemsResponse<ItemConfig>>('GET', `/m/${seg(groupId)}/system/${COLLECTIONS[kind]}`);
+  const res = await request<ItemsResponse<ItemConfig>>('GET', `/m/${seg(groupId)}/${COLLECTIONS[kind]}`);
   return res.items ?? [];
 }
 
 export async function getItem(kind: ItemKind, groupId: string, itemId: string): Promise<ItemConfig> {
   const res = await request<ItemsResponse<ItemConfig>>(
     'GET',
-    `/m/${seg(groupId)}/system/${COLLECTIONS[kind]}/${seg(itemId)}`,
+    `/m/${seg(groupId)}/${COLLECTIONS[kind]}/${seg(itemId)}`,
   );
   return firstItem(res, ITEM_NAMES[kind]);
 }
 
-/** Replaces the Source or Destination: the API has no partial update, so `config` must be complete. */
+/** Replaces the whole item: the API has no partial update, so `config` must be complete. */
 export async function replaceItem(
   kind: ItemKind,
   groupId: string,
   itemId: string,
   config: ItemConfig,
 ): Promise<void> {
-  await request<unknown>('PATCH', `/m/${seg(groupId)}/system/${COLLECTIONS[kind]}/${seg(itemId)}`, config);
+  await request<unknown>('PATCH', `/m/${seg(groupId)}/${COLLECTIONS[kind]}/${seg(itemId)}`, config);
 }
 
 export async function getSecret(groupId: string, secretId: string): Promise<SecretConfig> {
@@ -154,7 +163,10 @@ export async function getSecret(groupId: string, secretId: string): Promise<Secr
   return firstItem(res, 'secret');
 }
 
-/** Everything in the Worker Group that takes its credentials from the secret. */
+/**
+ * The Sources and Destinations in the Worker Group that take their credentials from the secret.
+ * Cribl leaves out Collectors: tested against 4.21, one that uses the secret is not listed.
+ */
 export async function listSecretReferences(groupId: string, secretId: string): Promise<SecretReference[]> {
   const res = await request<ItemsResponse<SecretReference>>(
     'GET',

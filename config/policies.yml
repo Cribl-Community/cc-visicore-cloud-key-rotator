@@ -12,26 +12,32 @@ policies:
   - object: '/products/stream/groups/*'
     actions: ['GET']
 
-  # Read each Worker Group's Destinations to find the S3 ones. As with groups, the collection
+  # Read each Worker Group's Destinations to find the covered ones. As with groups, the collection
   # path alone returns an empty list; the child path below is what makes each Destination visible.
   - object: '/m/*/system/outputs'
     actions: ['GET']
 
-  # Re-read one Destination right before writing it, then write the new access key and secret key.
+  # Re-read one Destination right before writing it, then write the new key.
   - object: '/m/*/system/outputs/*'
     actions: ['GET', 'PATCH']
 
-  # The same two paths for Sources: read each Worker Group's Sources to find the S3 ones, then
-  # re-read one right before writing it and write the new access key and secret key.
+  # The same two paths for Sources: read each Worker Group's Sources to find the covered ones, then
+  # re-read one right before writing it and write the new key.
   - object: '/m/*/system/inputs'
     actions: ['GET']
   - object: '/m/*/system/inputs/*'
     actions: ['GET', 'PATCH']
 
-  # Sources and Destinations that use Secret authentication: read the stored secret one points to
-  # (its access key, never its secret key) and what else uses it, then write the new key pair to it.
-  # Only secrets that an S3 Source or Destination points to are read; the list of all secrets is not
-  # requested.
+  # And for Collectors, which Cribl saves as jobs. No job is ever run, created or deleted.
+  - object: '/m/*/lib/jobs'
+    actions: ['GET']
+  - object: '/m/*/lib/jobs/*'
+    actions: ['GET', 'PATCH']
+
+  # Sources, Collectors and Destinations that use Secret authentication: read the stored secret one
+  # points to (its type and access key; Cribl never returns the secret part) and what else uses it,
+  # then write the new key to it. Only secrets that a covered item points to are read; the list of
+  # all secrets is not requested.
   - object: '/m/*/system/secrets/*'
     actions: ['GET', 'PATCH']
   - object: '/m/*/system/secrets/*/refs'
