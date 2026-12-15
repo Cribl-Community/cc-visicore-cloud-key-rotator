@@ -251,7 +251,7 @@ This app is licensed under the [Apache License 2.0](https://github.com/Cribl-Com
 |---|---|
 | App Name | Cloud Key Rotator |
 | App ID | cc-visicore-cloud-key-rotator |
-| Version | 2.1.2 |
+| Version | 2.1.3 |
 | Author | Andrew Hendrix - CriblPacks@VisiCoreTech.com |
 | Support Model | community-built |
 | Support Label | Community Built |
