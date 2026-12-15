@@ -31,7 +31,7 @@
   },
   "displayName": "Cloud Key Rotator",
   "author": "Andrew Hendrix - CriblPacks@VisiCoreTech.com",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "cribl": {
     "type": "app",
     "appAuthMode": "policiesOnly",

@@ -243,7 +243,7 @@ npm run package
 
 ## License
 
-This app is licensed under the [MIT License](https://github.com/Cribl-Community/cc-visicore-cloud-key-rotator/blob/main/LICENSE). Copyright (c) 2026 VisiCore.
+This app is licensed under the [Apache License 2.0](https://github.com/Cribl-Community/cc-visicore-cloud-key-rotator/blob/main/LICENSE). Copyright 2026 VisiCore.
 
 ## App Metadata
 
@@ -256,8 +256,8 @@ This app is licensed under the [MIT License](https://github.com/Cribl-Community/
 | Support Model | community-built |
 | Support Label | Community Built |
 | Support Contact | CriblPacks@VisiCoreTech.com or GitHub issues |
-| License | MIT |
-| License File | [MIT License](https://github.com/Cribl-Community/cc-visicore-cloud-key-rotator/blob/main/LICENSE) |
+| License | Apache-2.0 |
+| License File | [Apache License 2.0](https://github.com/Cribl-Community/cc-visicore-cloud-key-rotator/blob/main/LICENSE) |
 | Product Tags | stream |
 | Category | Administration |
 | Audience | admin, platform-owner |
